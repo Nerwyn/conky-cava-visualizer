@@ -1,12 +1,9 @@
 require 'cairo'
-require 'cairo_xlib'
-
-local cava_config_file = './config'
 local inifile = require 'inifile'
 local hex2rgb = require 'hex2rgb'
+local cava_config_file = './config'
 
 -- Set on conky load and config read
-local cs
 local cr
 
 local window_height
@@ -60,34 +57,39 @@ local color
 local rgb
 local opacity
 
-local image_mask
-local function apply_image_mask_to_cr()
-  if image_mask ~= '' and cr ~= nil then
-    local img_cs = cairo_image_surface_create_from_png(image_mask)
-    local img_width = cairo_image_surface_get_width(img_cs);
-    local img_height = cairo_image_surface_get_height(img_cs);
+local image_mask = ''
+local scaled_img_cr
+local scaled_img_cs
 
-    local scaled_img_cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, window_width, window_height)
-    local scaled_img_cr = cairo_create(scaled_img_cs)
+--- Set scaled image surface for bar background
+local function set_image_mask_cr()
+  local img_cs = cairo_image_surface_create_from_png(image_mask)
+  local img_width = cairo_image_surface_get_width(img_cs);
+  local img_height = cairo_image_surface_get_height(img_cs);
 
-    local scale_x = window_width / img_width
-    local scale_y = window_height / img_height
+  scaled_img_cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, window_width, window_height)
+  scaled_img_cr = cairo_create(scaled_img_cs)
 
-    cairo_scale(scaled_img_cr, scale_x, scale_y)
-    cairo_set_source_surface(scaled_img_cr, img_cs, 0, 0)
-    cairo_paint_with_alpha(scaled_img_cr, opacity)
+  local scale_x = window_width / img_width
+  local scale_y = window_height / img_height
+
+  cairo_scale(scaled_img_cr, scale_x, scale_y)
+  cairo_set_source_surface(scaled_img_cr, img_cs, 0, 0)
+  cairo_surface_destroy(img_cs)
+  cairo_paint_with_alpha(scaled_img_cr, opacity)
+  cairo_destroy(scaled_img_cr)
+end
+
+--- Set bar background to either a scaled image surface or color
+local function set_bar_background()
+  if image_mask ~= '' then
     cairo_set_source_surface(cr, scaled_img_cs, 0, 0)
-
-    cairo_destroy(scaled_img_cr)
-    cairo_surface_destroy(scaled_img_cs)
-    cairo_surface_destroy(img_cs)
   else
-    cr = cairo_create(cs)
     cairo_set_source_rgba(cr, rgb[1], rgb[2], rgb[3], opacity)
   end
 end
 
--- Cava pipe setup
+--- Setup and read cava pipe using coroutine
 local function read_cava()
   local pipe = io.popen('cava -p ' .. cava_config_file, 'r')
   if pipe == nil then
@@ -105,7 +107,7 @@ local function read_cava()
 end
 local co = coroutine.create(read_cava)
 
--- Visualizer mode setup
+--- Draw method for use in visualizers
 local function draw(x, y, draw_bar)
   for i = 1, n_bars do
     local _, value = coroutine.resume(co)
@@ -114,7 +116,7 @@ local function draw(x, y, draw_bar)
     x, y = incrementor(x, y)
   end
 end
-
+local visualizer
 local visualizers = {
   top = function()
     draw(bar_spacing, 0, function(x, y, height, width)
@@ -152,8 +154,8 @@ local visualizers = {
     end)
   end
 }
-local visualizer
 
+--- Read cava config
 local function read_config()
   local config = inifile.parse(cava_config_file)
 
@@ -210,37 +212,19 @@ local function read_config()
   local image_mask_new = string.gsub(config['conky']['image_mask'] or '', '%s+', '')
   if image_mask ~= image_mask_new then
     image_mask = image_mask_new
-    apply_image_mask_to_cr()
+    set_image_mask_cr()
   end
-end
-
-read_config()
-
--- Setup/teardown
-function conky_setup_visualizer()
-  -- Conky window width/height is 0 for the first few renders which causes errors
-  window_height = conky_window.height
-  window_width = conky_window.width
-  if (window_height <= 0 or window_width <= 0) then
-    return
-  end
-
-  -- Cairo setup
-  cs = cairo_xlib_surface_create(conky_window.display, conky_window.drawable, conky_window.visual, window_width,
-    window_height)
-  cr = cairo_create(cs)
-  cairo_set_source_rgba(cr, rgb[1], rgb[2], rgb[3], opacity)
-
-  -- Bar width calculation
-  bar_width = bar_width_getters[is_sideways and 'vertical' or 'horizontal']()
-
-  -- Use an image mask instead of color if set in cava config
-  apply_image_mask_to_cr()
 end
 
 function conky_shutdown_visualizer()
-  cairo_destroy(cr)
-  cairo_surface_destroy(cs)
+  if cr ~= nil then 
+    cairo_destroy(cr) 
+    cr = nil
+  end
+  if scaled_img_cs ~= nil then
+    cairo_surface_destroy(scaled_img_cs)
+    scaled_img_cs = nil
+    end
 end
 
 function conky_preload_visualizer()
@@ -248,19 +232,30 @@ function conky_preload_visualizer()
     return
   end
 
+  local cs = conky_surface()
+  cr = cairo_create(cs)
+  if (cr == nil) then
+    conky_shutdown_visualizer()
+    return
+  end
+
   -- Conky window width/height is 0 for the first few renders which causes errors
   if conky_window.height ~= window_height or conky_window.width ~= window_width then
-    conky_shutdown_visualizer()
-    conky_setup_visualizer()
+    window_height = conky_window.height
+    window_width = conky_window.width
+    if conky_window.height == nil or conky_window.width == nil then
+      conky_shutdown_visualizer()
+      return
+    end
   end
-end
 
--- Main method
-function conky_visualizer()
-  if (cr ~= nil) then
-    read_config()
-    visualizer()
-    cairo_fill(cr)
-  end
-  return ''
+  -- Read config every loop for intant updates
+  read_config()
+  set_bar_background()
+
+  -- Draw visualizer
+  visualizer()
+  cairo_fill(cr)
+  cairo_destroy(cr)
+  cr = nil
 end

@@ -1,6 +1,7 @@
 {
 	"Lua.diagnostics.globals": [
 		"conky_window",
+		"conky_surface",
 		"cairo_create",
 		"cairo_set_source_rgba",
 		"cairo_rectangle",
@@ -8,7 +9,6 @@
 		"cairo_scale",
 		"cairo_destroy",
 		"cairo_paint_with_alpha",
-		"cairo_xlib_surface_create",
 		"cairo_set_source_surface",
 		"cairo_surface_destroy",
 		"cairo_image_surface_create",
